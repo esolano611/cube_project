@@ -3,10 +3,12 @@ import gsap from 'gsap';
 import { Canvas } from '@react-three/fiber';
 import { useNavigate } from 'react-router-dom';
 import RubiksCube3D from './RubiksCube3D';
+import { useAuth } from '../auth/AuthContext';
 
 const Hero = () => {
     const containerRef = useRef(null);
     const navigate = useNavigate();
+    const { user } = useAuth();
 
     useEffect(() => {
         const ctx = gsap.context(() => {
@@ -90,14 +92,26 @@ const Hero = () => {
 
                 <div className="hero-stagger opacity-0 flex flex-col sm:flex-row items-start sm:items-center gap-6 mb-16">
                     <button
-                        onClick={() => navigate('/simulator')}
+                        onClick={() => navigate(user ? '/simulator?resume=1' : '/simulator')}
                         className="btn-magnetic bg-dictator-red text-white px-8 py-4 rounded-full font-body text-lg font-bold tracking-wide">
-                        <span>Start Solving</span>
+                        <span>{user ? 'Resume Last Solve' : 'Start Solving'}</span>
                     </button>
 
-                    <a href="#demo" className="text-dictator-chrome font-body font-medium hover:text-white transition-colors underline underline-offset-4 decoration-dictator-chrome/30 hover:decoration-white/70">
-                        Watch Demo ΓåÆ
-                    </a>
+                    {user ? (
+                        <button
+                            onClick={() => navigate('/stats')}
+                            className="text-dictator-chrome font-body font-medium hover:text-white transition-colors underline underline-offset-4 decoration-dictator-chrome/30 hover:decoration-white/70 bg-transparent border-none"
+                        >
+                            View Personal Stats
+                        </button>
+                    ) : (
+                        <button
+                            onClick={() => navigate('/signup')}
+                            className="text-dictator-chrome font-body font-medium hover:text-white transition-colors underline underline-offset-4 decoration-dictator-chrome/30 hover:decoration-white/70 bg-transparent border-none"
+                        >
+                            Create Free Account
+                        </button>
+                    )}
                 </div>
 
                 {/* Desktop Stat Bar */}

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Canvas, useFrame } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
-import * as THREE from 'three';
 import { CubeState } from '../cube/CubeState';
 import { applyMove, MOVES } from '../cube/moves';
 import { ArrowLeft, RotateCcw, Shuffle, Timer, ChevronRight } from 'lucide-react';
+import { useAuth } from '../auth/AuthContext';
+import { apiFetch } from '../lib/api';
 
 // ─── Color token → hex mapping (matches team's CubeState tokens) ───────────
 const TOKEN_HEX = {
@@ -19,6 +20,7 @@ const TOKEN_HEX = {
 
 // ─── Face index → face name for sticker positioning ─────────────────────────
 const FACE_ORDER = ['U', 'R', 'F', 'D', 'L', 'B'];
+const AUTO_SAVE_DELAY_MS = 900;
 
 // ─── Single cubelet mesh ─────────────────────────────────────────────────────
 const Cubelet = ({ position, materials }) => {
@@ -130,14 +132,42 @@ function formatTime(ms) {
   return `${minutes > 0 ? `${minutes}:` : ''}${String(seconds).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
 }
 
+function isValidCubeState(candidate) {
+  if (!candidate || typeof candidate !== 'object') {
+    return false;
+  }
+
+  return FACE_ORDER.every((face) => Array.isArray(candidate[face]) && candidate[face].length === 9);
+}
+
+function isSolvedState(state) {
+  if (!isValidCubeState(state)) {
+    return false;
+  }
+
+  return FACE_ORDER.every((face) => state[face].every((sticker) => sticker === state[face][0]));
+}
+
 // ─── Main Simulator Page ──────────────────────────────────────────────────────
 const SimulatorPage = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { user, loading: authLoading } = useAuth();
+  const shouldResume = searchParams.get('resume') === '1';
   const [cubeStateObj] = useState(() => new CubeState());
   const [displayState, setDisplayState] = useState(() => cubeStateObj.getState());
   const [moveHistory, setMoveHistory] = useState([]);
   const [scrambleSeq, setScrambleSeq] = useState([]);
   const [animating, setAnimating] = useState(false);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [saveStatus, setSaveStatus] = useState('idle');
+  const [saveError, setSaveError] = useState('');
+  const [completeStatus, setCompleteStatus] = useState('');
+  const [isRestoring, setIsRestoring] = useState(false);
+  const [isCompleting, setIsCompleting] = useState(false);
+  const saveDebounceRef = useRef(null);
+  const hasRestoredRef = useRef(false);
+  const blockAutoSaveRef = useRef(false);
 
   // Timer
   const [timerRunning, setTimerRunning] = useState(false);
@@ -156,12 +186,95 @@ const SimulatorPage = () => {
     { title: 'Permute Last Layer (PLL)', body: 'Move the top layer pieces into their correct positions. Common PLL: R U R′ U R U2 R′ (U-Perm).' },
   ];
 
+  const applySessionSnapshot = useCallback((session) => {
+    if (!isValidCubeState(session?.cubeState)) {
+      return false;
+    }
+
+    blockAutoSaveRef.current = true;
+    const nextState = {
+      ...session.cubeState,
+    };
+    cubeStateObj.setState(nextState);
+    setDisplayState({ ...nextState });
+    setMoveHistory(Array.isArray(session.moveHistory) ? session.moveHistory.map((move) => String(move)) : []);
+    setScrambleSeq(Array.isArray(session.scramble) ? session.scramble.map((move) => String(move)) : []);
+    setTimerMs(typeof session.timerMs === 'number' ? session.timerMs : 0);
+    setActiveSessionId(session.id ?? null);
+    setCompleteStatus('');
+    setSaveStatus('saved');
+    setSaveError('');
+
+    setTimeout(() => {
+      blockAutoSaveRef.current = false;
+    }, 150);
+
+    return true;
+  }, [cubeStateObj]);
+
+  const persistSession = useCallback(async (nextStatus = 'in_progress') => {
+    if (!user) {
+      return null;
+    }
+
+    const payload = {
+      title: 'Practice Session',
+      status: nextStatus,
+      cubeState: displayState,
+      moveHistory,
+      scramble: scrambleSeq,
+      timerMs,
+    };
+
+    if (activeSessionId) {
+      const data = await apiFetch(`/api/cube-sessions/${activeSessionId}`, {
+        method: 'PATCH',
+        body: payload,
+      });
+      setActiveSessionId(data?.session?.id ?? activeSessionId);
+      return data?.session ?? null;
+    }
+
+    const data = await apiFetch('/api/cube-sessions', {
+      method: 'POST',
+      body: payload,
+    });
+    setActiveSessionId(data?.session?.id ?? null);
+    return data?.session ?? null;
+  }, [activeSessionId, displayState, moveHistory, scrambleSeq, timerMs, user]);
+
+  const restoreLatestInProgress = useCallback(async () => {
+    if (!user || !shouldResume) {
+      return;
+    }
+
+    setIsRestoring(true);
+    setSaveError('');
+
+    try {
+      const data = await apiFetch('/api/cube-sessions?status=in_progress&limit=1');
+      const latestSession = data?.sessions?.[0];
+
+      if (latestSession) {
+        const applied = applySessionSnapshot(latestSession);
+        if (!applied) {
+          setSaveError('Saved session could not be restored because the cube data was invalid.');
+        }
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Unable to restore saved progress.');
+    } finally {
+      setIsRestoring(false);
+    }
+  }, [applySessionSnapshot, shouldResume, user]);
+
   // ── Dispatch a move ──────────────────────────────────────────────────────────
   const dispatchMove = useCallback((move) => {
     const newState = applyMove(cubeStateObj.getState(), move);
     cubeStateObj.setState(newState);
     setDisplayState({ ...newState });
-    setMoveHistory(prev => [...prev.slice(-49), move]);
+    setMoveHistory((prev) => [...prev.slice(-199), move]);
+    setCompleteStatus('');
   }, [cubeStateObj]);
 
   // ── Keyboard controls ────────────────────────────────────────────────────────
@@ -179,17 +292,25 @@ const SimulatorPage = () => {
   const handleScramble = useCallback(() => {
     const seq = generateScramble(20);
     setScrambleSeq(seq);
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+      setTimerRunning(false);
+    }
+    setTimerMs(0);
+    setActiveSessionId(null);
     // Reset to solved then apply all scramble moves
     const fresh = CubeState.createSolvedState();
     cubeStateObj.setState(fresh);
     let state = fresh;
-    seq.forEach(m => { state = applyMove(state, m); });
+    seq.forEach((m) => { state = applyMove(state, m); });
     cubeStateObj.setState(state);
     setDisplayState({ ...state });
     setMoveHistory([]);
     setAnimating(true);
+    setCompleteStatus('');
+    setSaveStatus(user ? 'saving' : 'idle');
     setTimeout(() => setAnimating(false), 800);
-  }, [cubeStateObj]);
+  }, [cubeStateObj, user]);
 
   // ── Reset ────────────────────────────────────────────────────────────────────
   const handleReset = useCallback(() => {
@@ -200,7 +321,10 @@ const SimulatorPage = () => {
     setScrambleSeq([]);
     stopTimer();
     setTimerMs(0);
-  }, [cubeStateObj]);
+    setActiveSessionId(null);
+    setCompleteStatus('');
+    setSaveStatus(user ? 'saving' : 'idle');
+  }, [cubeStateObj, user]);
 
   // ── Timer controls ───────────────────────────────────────────────────────────
   const startTimer = () => {
@@ -220,9 +344,111 @@ const SimulatorPage = () => {
     }
   };
 
-  const toggleTimer = () => timerRunning ? stopTimer() : startTimer();
+  const toggleTimer = () => (timerRunning ? stopTimer() : startTimer());
 
-  useEffect(() => () => { if (timerRef.current) clearInterval(timerRef.current); }, []);
+  const handleCompleteSolve = useCallback(async () => {
+    if (!user) {
+      navigate('/login', { state: { from: '/simulator?resume=1' } });
+      return;
+    }
+
+    setIsCompleting(true);
+    setSaveError('');
+    setCompleteStatus('');
+
+    try {
+      let sessionId = activeSessionId;
+      if (!sessionId) {
+        const created = await persistSession('in_progress');
+        sessionId = created?.id ?? null;
+      }
+
+      if (!sessionId) {
+        throw new Error('Unable to create a solve session.');
+      }
+
+      const response = await apiFetch(`/api/cube-sessions/${sessionId}/complete`, {
+        method: 'POST',
+        body: {
+          durationMs: timerMs,
+          moveCount: moveHistory.length,
+          solution: moveHistory,
+          mode: 'practice',
+        },
+      });
+
+      const duration = response?.solveRecord?.durationMs ?? timerMs;
+      setBestTime((prev) => (prev === null || duration < prev ? duration : prev));
+      setCompleteStatus('Solve saved to history.');
+      setActiveSessionId(null);
+      setSaveStatus('saved');
+    } catch (error) {
+      setCompleteStatus(error instanceof Error ? error.message : 'Unable to complete solve.');
+    } finally {
+      setIsCompleting(false);
+    }
+  }, [activeSessionId, moveHistory, navigate, persistSession, timerMs, user]);
+
+  useEffect(() => {
+    if (authLoading || !user || !shouldResume || hasRestoredRef.current) {
+      return;
+    }
+
+    hasRestoredRef.current = true;
+    void restoreLatestInProgress();
+  }, [authLoading, restoreLatestInProgress, shouldResume, user]);
+
+  useEffect(() => {
+    if (authLoading || !user || isRestoring || timerRunning || blockAutoSaveRef.current) {
+      return;
+    }
+
+    const hasProgressToPersist =
+      Boolean(activeSessionId) ||
+      moveHistory.length > 0 ||
+      scrambleSeq.length > 0 ||
+      timerMs > 0 ||
+      !isSolvedState(displayState);
+
+    if (!hasProgressToPersist) {
+      setSaveStatus('idle');
+      setSaveError('');
+      return;
+    }
+
+    setSaveStatus('saving');
+    setSaveError('');
+
+    if (saveDebounceRef.current) {
+      clearTimeout(saveDebounceRef.current);
+    }
+
+    saveDebounceRef.current = setTimeout(() => {
+      void persistSession('in_progress')
+        .then(() => {
+          setSaveStatus('saved');
+        })
+        .catch((error) => {
+          setSaveStatus('error');
+          setSaveError(error instanceof Error ? error.message : 'Autosave failed.');
+        });
+    }, AUTO_SAVE_DELAY_MS);
+
+    return () => {
+      if (saveDebounceRef.current) {
+        clearTimeout(saveDebounceRef.current);
+      }
+    };
+  }, [activeSessionId, authLoading, displayState, isRestoring, moveHistory, persistSession, scrambleSeq, timerMs, timerRunning, user]);
+
+  useEffect(() => () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current);
+    }
+    if (saveDebounceRef.current) {
+      clearTimeout(saveDebounceRef.current);
+    }
+  }, []);
 
   // ── 2D face preview ──────────────────────────────────────────────────────────
   const FacePreview = ({ face, label }) => {
@@ -261,18 +487,43 @@ const SimulatorPage = () => {
           <span className="font-heading text-sm font-bold uppercase tracking-widest hidden sm:block">The Dictators — Simulator</span>
         </div>
 
-        {/* Timer */}
-        <button
-          onClick={toggleTimer}
-          className={`flex items-center gap-2 font-mono text-sm font-bold px-4 py-2 rounded-full border transition-all duration-200
-            ${timerRunning
-              ? 'bg-dictator-red/20 border-dictator-red text-dictator-red'
-              : 'bg-[#1A1A1A] border-dictator-chrome/20 text-dictator-chrome hover:border-dictator-red/50 hover:text-white'
-            }`}
-        >
-          <Timer size={14} />
-          {formatTime(timerMs)}
-        </button>
+        <div className="flex items-center gap-2">
+          {user ? (
+            <>
+              <button
+                onClick={() => navigate('/solves')}
+                className="hidden sm:block font-mono text-[10px] uppercase tracking-widest px-3 py-2 rounded-full border border-dictator-chrome/30 text-dictator-chrome hover:text-white hover:border-white transition-colors"
+              >
+                Solves
+              </button>
+              <button
+                onClick={() => navigate('/stats')}
+                className="hidden sm:block font-mono text-[10px] uppercase tracking-widest px-3 py-2 rounded-full border border-dictator-chrome/30 text-dictator-chrome hover:text-white hover:border-white transition-colors"
+              >
+                Stats
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={() => navigate('/login', { state: { from: '/simulator?resume=1' } })}
+              className="hidden sm:block font-mono text-[10px] uppercase tracking-widest px-3 py-2 rounded-full border border-dictator-chrome/30 text-dictator-chrome hover:text-white hover:border-white transition-colors"
+            >
+              Login
+            </button>
+          )}
+
+          <button
+            onClick={toggleTimer}
+            className={`flex items-center gap-2 font-mono text-sm font-bold px-4 py-2 rounded-full border transition-all duration-200
+              ${timerRunning
+                ? 'bg-dictator-red/20 border-dictator-red text-dictator-red'
+                : 'bg-[#1A1A1A] border-dictator-chrome/20 text-dictator-chrome hover:border-dictator-red/50 hover:text-white'
+              }`}
+          >
+            <Timer size={14} />
+            {formatTime(timerMs)}
+          </button>
+        </div>
       </header>
 
       {/* ── Main Layout ─────────────────────────────────────────────────────── */}
@@ -282,21 +533,66 @@ const SimulatorPage = () => {
         <aside className="w-full lg:w-[280px] xl:w-[320px] border-b lg:border-b-0 lg:border-r border-dictator-chrome/10 flex flex-col bg-[#0A0A0A] overflow-y-auto">
 
           {/* Action Buttons */}
-          <div className="p-6 border-b border-dictator-chrome/10 flex gap-3">
+          <div className="p-6 border-b border-dictator-chrome/10">
+            <div className="flex gap-3">
+              <button
+                onClick={handleScramble}
+                className="flex-1 flex items-center justify-center gap-2 bg-dictator-red text-white font-mono text-xs font-bold uppercase tracking-widest py-3 rounded-xl hover:bg-[#AA1515] transition-colors active:scale-95"
+              >
+                <Shuffle size={14} />
+                Scramble
+              </button>
+              <button
+                onClick={handleReset}
+                className="flex-1 flex items-center justify-center gap-2 bg-[#1A1A1A] text-dictator-chrome font-mono text-xs font-bold uppercase tracking-widest py-3 rounded-xl border border-dictator-chrome/20 hover:border-dictator-chrome/50 hover:text-white transition-all active:scale-95"
+              >
+                <RotateCcw size={14} />
+                Reset
+              </button>
+            </div>
+
             <button
-              onClick={handleScramble}
-              className="flex-1 flex items-center justify-center gap-2 bg-dictator-red text-white font-mono text-xs font-bold uppercase tracking-widest py-3 rounded-xl hover:bg-[#AA1515] transition-colors active:scale-95"
+              onClick={handleCompleteSolve}
+              disabled={isCompleting || timerRunning || moveHistory.length === 0}
+              className="mt-3 w-full flex items-center justify-center gap-2 bg-[#1A1A1A] text-dictator-red font-mono text-xs font-bold uppercase tracking-widest py-3 rounded-xl border border-dictator-red/40 hover:bg-dictator-red hover:text-white transition-all disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Shuffle size={14} />
-              Scramble
+              {isCompleting ? 'Saving Solve...' : 'Save Completed Solve'}
             </button>
-            <button
-              onClick={handleReset}
-              className="flex-1 flex items-center justify-center gap-2 bg-[#1A1A1A] text-dictator-chrome font-mono text-xs font-bold uppercase tracking-widest py-3 rounded-xl border border-dictator-chrome/20 hover:border-dictator-chrome/50 hover:text-white transition-all active:scale-95"
-            >
-              <RotateCcw size={14} />
-              Reset
-            </button>
+
+            {completeStatus && (
+              <p className="mt-2 font-mono text-[10px] text-dictator-chrome">{completeStatus}</p>
+            )}
+          </div>
+
+          <div className="px-6 py-4 border-b border-dictator-chrome/10">
+            {user ? (
+              <div className="space-y-2">
+                <p className="font-mono text-[10px] uppercase tracking-widest text-dictator-chrome">
+                  Autosave: <span className="text-white">{saveStatus}</span>
+                </p>
+                {shouldResume && (
+                  <button
+                    onClick={() => {
+                      hasRestoredRef.current = false;
+                      void restoreLatestInProgress();
+                    }}
+                    className="font-mono text-[10px] uppercase tracking-widest text-dictator-red hover:text-white transition-colors"
+                  >
+                    Restore Latest Session
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                onClick={() => navigate('/login', { state: { from: '/simulator?resume=1' } })}
+                className="font-mono text-[10px] uppercase tracking-widest text-dictator-red hover:text-white transition-colors"
+              >
+                Login to save progress and solve history
+              </button>
+            )}
+
+            {isRestoring && <p className="mt-2 font-mono text-[10px] text-dictator-chrome">Restoring latest session...</p>}
+            {saveError && <p className="mt-2 font-mono text-[10px] text-dictator-red">{saveError}</p>}
           </div>
 
           {/* Scramble display */}

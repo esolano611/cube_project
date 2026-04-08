@@ -1,122 +1,85 @@
-# 3D Rubik's Cube - Sprint 1 Skeleton
+# The Dictators Rubik's App
 
-This repository contains a Sprint-1-friendly scaffold for a 3D online Rubik's cube game with:
-- `dicators-website/`: current React + three.js website and simulator
-- `frontend/`: legacy Vite + three.js prototype renderer
-- `backend/`: C++ backend placeholders
-- `docs/`: architecture notes
+This repo now includes:
 
-## Run frontend + API together (recommended)
+- `dictators-website/`: active React + Vite frontend
+- `api/`: Fastify + Prisma + PostgreSQL API for accounts and solve persistence
+- `backend/`: C++ cube-engine/skeleton work (not part of auth/database runtime)
+- `frontend/`: legacy prototype folder
+
+## Quick Start
+
+1. Install dependencies:
 
 ```bash
-cd dicators-website
 npm install
-cd ..
+npm run setup
+```
+
+2. Configure API environment:
+
+```bash
+cp api/.env.example api/.env
+```
+
+3. Set a working Postgres `DATABASE_URL` inside `api/.env`.
+
+4. Generate Prisma client and apply migrations:
+
+```bash
+npm --prefix api run prisma:generate
+npm --prefix api run prisma:deploy
+```
+
+5. Start frontend + API together:
+
+```bash
 npm run dev
 ```
 
 This starts:
-- frontend dev server on `http://localhost:5173`
-- API server on `http://localhost:4011`
 
-If needed, point the frontend at a different backend URL:
+- frontend: `http://localhost:5173`
+- API: `http://localhost:4011`
 
-```bash
-VITE_API_BASE_URL=http://localhost:5001 npm --prefix dicators-website run dev
-```
-
-## Frontend-only run instructions
+## Key Scripts
 
 ```bash
-cd dicators-website
-npm install
+# root workspace
 npm run dev
+npm run build
+npm run test
+npm run dev:api
+npm run dev:frontend
+
+# api only
+npm --prefix api run prisma:generate
+npm --prefix api run prisma:migrate
+npm --prefix api run test
 ```
 
-Then open the local Vite URL shown in terminal (typically `http://localhost:5173`).
+## Auth + Data Features (Phase 1)
 
-## Cube State API (frontend)
+- Email/password account signup/login/logout
+- Cookie-session auth (`HttpOnly`, `SameSite=Lax`, secure in production)
+- User settings (`notation`, `theme`, `sound`)
+- In-progress cube sessions (resume support)
+- Completed solve history
+- Personal summary stats (total solves, best time, average, last solve)
 
-The frontend exposes:
+## API Routes
 
-```js
-window.setCubeState(state)
-```
-
-Expected `state` shape:
-- Faces: `U`, `R`, `F`, `D`, `L`, `B`
-- Each face is an array of length `9`
-- Face order contract: `U R F D L B`
-
-Index layout for every face (row-major):
-
-```text
-0 1 2
-3 4 5
-6 7 8
-```
-
-Example:
-
-```js
-window.setCubeState({
-  U: Array(9).fill('white'),
-  R: Array(9).fill('red'),
-  F: ['green', 'green', 'green', 'green', 'black', 'green', 'green', 'green', 'green'],
-  D: Array(9).fill('yellow'),
-  L: Array(9).fill('orange'),
-  B: Array(9).fill('blue')
-});
-```
-
-Visual sanity expectation:
-- The front-center sticker (`F[4]`) should visibly change (black in the example above).
-
-Local QA screenshot step (optional):
-- Run the frontend locally, apply the example in browser devtools, and capture `docs/cube-render.png` showing the updated front-center sticker.
-
-Build check:
-
-```bash
-npm --prefix dicators-website run build
-```
-
-## Backend run instructions
-
-```bash
-cd backend
-g++ -std=c++17 src/main.cpp -o backend_skeleton
-./backend_skeleton
-```
-
-Expected output:
-
-```text
-Backend skeleton ready
-```
-CMake does not automatically detect new source files.
-
-(Whenever you add a new .cpp file to the project, you must explicitly list it in CMakeLists.txt. If you forget to do this, the file will not be compiled or linked into the executable.)
-
-## API scaffold (Sprint 2)
-
-A contract-first API scaffold now lives at `backend/api` with:
-
-- OpenAPI contract: `backend/api/openapi.yaml`
-- Spec-driven mock server: `npm run mock` (port `4010`)
-- Validation + route skeleton server: `npm run serve` (port `4011`)
-
-Run it with:
-
-```bash
-cd backend/api
-npm run mock
-# or
-npm run serve
-```
-
-Or run frontend + API together from repo root:
-
-```bash
-npm run dev
-```
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `GET /api/auth/me`
+- `PATCH /api/account`
+- `GET /api/settings`
+- `PATCH /api/settings`
+- `GET /api/cube-sessions`
+- `POST /api/cube-sessions`
+- `GET /api/cube-sessions/:id`
+- `PATCH /api/cube-sessions/:id`
+- `POST /api/cube-sessions/:id/complete`
+- `GET /api/solve-records`
+- `GET /api/stats/summary`
